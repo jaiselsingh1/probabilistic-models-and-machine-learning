@@ -1,0 +1,65 @@
+\documentclass[12pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage[parfill]{parskip}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2ex plus 0.2ex minus 0.2ex}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\begin{flushleft}
+\textbf{Week 11: Generative Artificial Intelligence} \\
+Jaisel Singh (js6897) \\
+December 2, 2026
+\end{flushleft}
+
+\vspace{0.1in}
+
+I was struck by how much supervision comes from the data itself in Radford
+et al.'s generative pretraining. Each token supplies a target for the model
+given its preceding context. The paper then uses labeled examples to adapt the
+pretrained model to tasks such as textual entailment. I expected an objective
+as simple as predicting the next token to be most useful for text completion.
+The transfer results made me think about what the model needs to represent to
+make those predictions, including relationships between ideas across sentences.
+
+Rafailov et al.'s direct preference optimization (DPO) shows how preference
+data can shape what a language model generates. For two responses
+to the same prompt, DPO compares how much the model favors each response
+relative to a fixed reference model. I found the connection to logistic
+regression especially clear. In the Bradley--Terry model, the probability of a
+preference depends on a difference of rewards, so a normalizing term shared by
+both responses cancels. This allows the preference likelihood to be optimized
+directly over the language model. It leaves me wondering how much an improvement
+on preference pairs carries over to prompts where readers value different
+things, such as brevity versus a complete explanation.
+
+Sohl-Dickstein et al. made it easier for me to see where the training signal in
+diffusion comes from. A fixed forward process gradually adds noise to the data,
+and a learned reverse process generates samples by starting from noise and
+repeatedly denoising. Ho et al. train a network to predict the Gaussian noise
+used to create a noisy example at a chosen time step. Because we create the
+corruption ourselves, we already know the target. That ties diffusion back to
+language pretraining for me. Raw text supplies the next token, and the forward
+process supplies the noise. In both cases, a prediction task with readily
+available targets trains a model that can generate new samples.
+
+\vspace{0.05in}
+{\footnotesize
+\textit{Readings.} Radford et al.\ (2018), \href{https://www.cs.columbia.edu/~blei/fogm/readings/RadfordNarasimhanSalimansSutskever2018.pdf}{\emph{Improving Language Understanding by Generative Pre-Training}}.
+Rafailov et al.\ (2023), \href{https://arxiv.org/abs/2305.18290}{\emph{Direct Preference Optimization}}.
+Sohl-Dickstein et al.\ (2015), \href{https://www.cs.columbia.edu/~blei/fogm/readings/Sohl-DicksteinWeissMaheswaranathanGanguli2015.pdf}{\emph{Deep Unsupervised Learning Using Nonequilibrium Thermodynamics}}.
+Ho et al.\ (2020), \href{https://arxiv.org/abs/2006.11239}{\emph{Denoising Diffusion Probabilistic Models}}.
+\par}
+
+\end{document}
+
+%%% Local Variables:
+%%% mode: latex
+%%% TeX-master: t
+%%% End:
