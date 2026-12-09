@@ -1,0 +1,253 @@
+\RequirePackage{fix-cm}
+\documentclass[12pt]{article}
+\input{preamble}
+\input{figures/q2_numbers}
+
+% Use the spacing and notation of Homework 2.
+\setlength{\parskip}{0.65ex plus 0.1ex minus 0.1ex}
+\setlength{\abovedisplayskip}{4pt plus 1pt minus 1pt}
+\setlength{\belowdisplayskip}{4pt plus 1pt minus 1pt}
+\setlength{\abovedisplayshortskip}{3pt}
+\setlength{\belowdisplayshortskip}{3pt}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\N}{\mathcal{N}}
+\makeatletter
+\newcommand{\resultrows}{\@@input figures/q2_table.tex }
+\makeatother
+
+\begin{document}
+\begin{flushleft}
+\textbf{Homework 3}\\
+Jaisel Singh (js6897) \hfill December 9, 2026
+\end{flushleft}
+
+\textbf{Question 1: Final project abstract}\\
+\textit{Search, then distill: guided policy search with a sampling-based planner}
+
+A robot arm can reach the same point in several ways. If a planner has found
+one of them, how much of that particular motion should the robot learn to copy?
+The planner can try hundreds of motions in simulation, which is expensive to
+repeat each time the target moves. In guided policy search (GPS) a single neural
+network, the policy, learns from all these searches and can then act on its own.
+
+I study two choices in this loop. First, when several plans do well, should
+the planner favor one that the current policy comes close to executing?
+Second, should the policy copy the planner's motor commands or try to visit
+the same positions and velocities, possibly using different commands?
+I use optimal transport to match the two motions. Each point on the planned
+motion can be matched to points that the policy visits earlier or later.
+I use the cost of this matching both to guide the next search and to train
+the policy.
+
+I tested this on a simulated two-joint arm, charging for the distance
+from the target and the effort of moving at each step. Over three independent
+training runs the effect of guiding the search was inconclusive. What the
+policy copied mattered more. On the same demonstrations, copying commands
+nearly halved the average cost of reaching new targets, from $\rotCost$ to
+$\cloneCost$. To check the matching rule, I gave each policy a motion it
+could reproduce exactly, namely its own. Two of the three changed their
+commands. I derive why this can happen and propose a correction.
+
+\begin{center}
+\includegraphics[width=0.96\linewidth]{figures/q1_reach.pdf}
+\end{center}
+{\small Figure 1. One reach from the first evaluation start of the first training
+run. Left, the three fingertip paths from the same initial arm position.
+The dots mark steps 10 and 20. Right, distance to the target at each step.
+The policy trained to match states ends slightly closer than the one trained
+to copy actions ($\rotEnd$ against $\cloneEnd$ cm), but takes longer to get
+close. Counting distance and motor effort over the whole reach
+gives costs $\rotExample$ and $\cloneExample$, respectively.}
+
+\clearpage
+\textbf{Question 2: Project description (methodological)}
+
+\textit{(a) Setting and inference problem.}
+From $x_0=x$, let $X(V;x)$ denote the states visited under controls
+$V=(u_0,\ldots,u_{T-1})$ and dynamics $x_{t+1}=f(x_t,u_t)$. Let $Y_\theta(x)$
+be the path from the same $x$ when the policy sets $u_t=\pi_\theta(o_t)$
+using its own observations. The planner can choose a different $V$ for every
+$x$. Which plans should I infer at each $x$ to learn a single $\theta$ that
+does well on new starts?
+
+\emph{Data and loss.}
+I generate all the data in simulation. In MuJoCo Reacher I draw the target
+$g$ uniformly in the disk of radius $0.2$ m centered at the base of the arm.
+Independently I draw each initial joint angle from $\mathrm{Unif}[-0.1,0.1]$
+and velocity from $\mathrm{Unif}[-0.005,0.005]$. Over $T=50$ controls of
+$0.02$ s each, the task cost $S$ and return $R$ are
+\[
+ S(V;x)=\sum_{t=0}^{T-1}
+ \left(\underbrace{\|p(x_{t+1})-g\|_2}_{\text{fingertip distance}}
+       +\underbrace{\|u_t\|_2^2}_{\text{effort}}\right),\qquad R=-S(V;x).
+\]
+Here $p$ is the fingertip position. The policy observes the sines and cosines
+of both angles, both velocities, the target and the fingertip's displacement
+from it. Two hidden layers of width 256 map these ten numbers to two commands
+in $[-1,1]$. For the sequence $V_\theta(x)$ executed by the policy alone,
+my criterion is $\mathcal R(\theta)=\E_{x\sim p_{\rm reset}}[-S(V_\theta(x);x)]$.
+A smaller final distance need not imply a higher episode return (Figure 1).
+
+\emph{Where should the policy enter the search?}
+In Homework 2 I proposed changing the prior on plans, the proposal or the
+distribution of starts. On Walker I let the policy propose half the plans for
+model predictive path integral control (MPPI). The three runs reached a policy
+return of 800 in \walkerSavings{} fewer simulated controls than plain MPPI.
+On Push-T, one planner move followed by the old policy finished $\recovered$
+of 32 attempts that the old policy failed alone. Substituting just the first
+move of the fitted policy preserved $\retained$ of those $\recovered$ successes.
+
+On Blind Peg the policy cannot see the hole location. I weighted complete
+plans using transport between state paths or Kullback--Leibler (KL) divergence.
+Normalized area under the
+insertion-success curve over three updates was $\pegOT\%$ and $\pegKL\%$,
+respectively (four holes, three seeds). In both cases I still trained the policy
+to copy the commands. This leaves open a different question. If I hold the
+plans fixed, what does the policy gain by matching the motion itself?
+Reacher lets me measure the effects on accuracy and effort separately.
+
+\emph{What should couple the two?}
+In Homework 2 I proposed $p_\theta(V\mid x)=\prod_t\N(u_t;\pi_\theta(o_t),s^2I)$
+along the planner's path. With temperature $\lambda$ and prior exponent $\rho$,
+\[
+ -\lambda\log p_\theta(V\mid x)^\rho
+ =\frac{\rho\lambda}{2s^2}\sum_{t=0}^{T-1}\|u_t-\pi_\theta(o_t)\|^2+\mathrm{const}.
+\]
+This measures action error \emph{at the planner's states}. After one error the
+policy may never reach the next such state. I compare the paths that the
+planner and the policy each generate from the same start.
+
+\clearpage
+\textit{(b) Algorithm.}
+I solve for one complete plan per start and fit one policy to them all.
+The same discrepancy enters both steps, with weight $\eta\geq0$ in the planner.
+
+\emph{Matching two paths.}
+Give mass $1/T$ to each post-control state of $X$ and $Y$. For joint angles $q$
+use $z=(q,0.02\dot q,c)$, where $c$ is the RMS norm of the first four coordinates
+on the initial training plans. Appending $c>0$ makes cosine cost sensitive to
+magnitude. Put $C_{ij}=1-z_i^\top z'_j/(\|z_i\|\|z'_j\|)$.
+With $\Pi=\{\Gamma\geq0:\Gamma\mathbf1=\Gamma^\top\mathbf1=\mathbf1/T\}$,
+the regularized optimal transport (ROT) matching term of \citet{haldar2023} is
+\[
+ \Gamma_\epsilon=\arg\min_{\Gamma\in\Pi}
+ \left\{\langle C,\Gamma\rangle+\epsilon\sum_{ij}\Gamma_{ij}\log\Gamma_{ij}\right\},
+ \qquad D(X,Y)=\langle C,\Gamma_\epsilon\rangle.
+\]
+I use Sinkhorn scaling with $\epsilon=0.1$. Entropy determines the matching,
+and $D$ reads out its cost. Any $i$ can match any $j$. Reversing one list of
+states preserves $D$, whereas spending longer in one state gives it more mass.
+
+\emph{Inference for one start.}
+I keep the sampling update of \citet{williams2017} and optimize the complete
+sequence from a fixed reset. In one pass the candidates are the current $U$
+and 511 independent Gaussian perturbations of $U$, clipped to the actuator
+bounds. Conditional on this set, put a uniform prior on its index $k$. With
+task cost $S_k=S(V_k;x)\geq0$, $D_k=D(X(V_k;x),Y_\theta(x))$, and binary
+optimality observation $O$, Bayes' rule gives
+\[
+ P(O=1\mid k,x)=e^{-(S_k+\eta D_k)/\lambda},\qquad
+ \boxed{\quad w_k=P(k\mid O=1,x)=
+ \frac{e^{-(S_k+\eta D_k)/\lambda}}{\sum_j e^{-(S_j+\eta D_j)/\lambda}}.\quad}
+\]
+Update $U\leftarrow\sum_k w_kV_k$. After five passes without a $0.1\%$ gain,
+restart at the best evaluated $U$ and halve the noise scale ($0.36$ down to
+$0.0225$). Each pass uses the same reset. I execute only the final retained plan.
+
+\emph{How strongly?}
+For fixed candidates and temperature $\lambda$, differentiating the weights gives
+\[
+ \frac{\partial w_k}{\partial\eta}
+ =-\frac{w_k}{\lambda}(D_k-\E_wD),\qquad
+ \frac{\partial}{\partial\eta}\E_wD=-\frac{\Var_w(D)}{\lambda}.
+\]
+Similar $D_k$ among high-weight plans give a small slope. In practice I solve
+again for $\lambda$ to keep $1/\sum_k w_k^2=8$, so I also measure the effect
+directly. On $\passCount$ saved passes the median mass moved by changing
+$\eta$ from 0 to 4, $\tfrac12\sum_k|w_{k,4}-w_{k,0}|$, was $\massMoved\%$.
+
+\emph{Fitting.}
+Mirror-descent GPS uses a trajectory KL constraint and a supervised fit to
+local actions \citep{montgomery2016}. Here I keep the selected paths $X_i$
+fixed and minimize $n^{-1}\sum_i D(X_i,Y_\theta(x_i))$. I differentiate through
+both the matching and the closed-loop rollout, using finite differences for the
+dynamics. Round 1 has $\eta=0$. I then roll out the new policy to get the
+reference for the next search. Even when $\eta=0$, the policy still minimizes $D$.
+
+\emph{Check. Should a policy change when given its own path?}
+Take two equally likely states with mutual cost $d$. At equality Sinkhorn gives
+\[
+ \Gamma_\epsilon=\frac{1}{2(1+a)}
+ \begin{pmatrix}1&a\\a&1\end{pmatrix},\qquad
+ a=e^{-d/\epsilon},\qquad D(X,X)=\frac{d}{1+e^{d/\epsilon}}.
+\]
+By symmetry $\nabla_2D(X,X)=\tfrac12\nabla_X[D(X,X)]$, which can be nonzero
+since the self-cost varies with $d$. One step on their own paths changed the
+commands of two of three policies.
+
+\clearpage
+\textit{(c) Evaluation.}
+I reuse 64 training starts per seed for four rounds, each with 64 full-batch Adam
+proposals and a line search. On four training starts per seed I chose $\eta=\etaSelected$
+to maximize the median percentage reduction in $D$, requiring $D$ to fall and
+$S$ to rise by at most 5\% in each run. In round 2, $D$ fell
+$\distanceReduction\%$ for $\taskChange\%$ more cost across all 192 starts.
+
+\begin{center}
+\includegraphics[width=0.85\linewidth]{figures/q2_reacher.pdf}
+\end{center}
+{\small Figure 2. Left, calibration against $\eta=0$ with a 5\% cost allowance (dotted).
+Right, the planner (dotted) and the two policies fitted to identical plans,
+each acting alone on 64 new starts.}
+
+\emph{Paired comparisons.}
+Each row pairs initializations and 64 new starts. Rows 1 and 2 match
+noise and simulation budgets. Row 3 reuses the $\eta=0$ plans. Copying needs
+less simulation. I form paired $t$ intervals from mean differences for seeds 31, 53 and 79.
+\begin{center}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Round 4, $A$ vs.\ $B$ & $\bar R_A$ & $\bar R_B$ & Difference & Paired 95\% CI\\
+\midrule
+\resultrows
+\bottomrule
+\end{tabular*}
+\end{center}
+Both feedback intervals include zero. At $\eta=1$ the policy closed $\gapClosed\%$
+of the gap from zero commands to the planner in rounds 3 and 4, below my
+50\% criterion. Neither arm in row 1 accepted a step in these rounds.
+In row 2 one finite difference crossed the elbow limit. Refining it changed
+the predicted slope from $\oldSlope$ to $\newSlope$, matching the measured slope.
+
+Copying gained $\cloneSeeds$ points. On 512 new starts, refitting trained copies
+to match states saved $\tipSaving$ in distance but cost $\effortAdded$ in effort,
+a return change of $\warmChange$ (95\% CI $\warmCI$).
+
+\emph{Next check.}
+With entropy included in the optimum $F$, the Sinkhorn divergence
+$F(X,Y)-\tfrac12 F(X,X)-\tfrac12 F(Y,Y)$ has zero gradient at equality
+\citep{feydy2019}. I will check this and require a positive lower 95\% bound
+on return gain over $D$ with identical plans.
+
+\textbf{References}
+{\footnotesize
+\setlength{\bibsep}{0pt}
+\makeatletter\renewcommand\section{\@gobbletwo}\makeatother
+\begin{thebibliography}{9}
+\bibitem[Feydy et~al.(2019)]{feydy2019} J.~Feydy, T.~S\'ejourn\'e,
+F.-X.~Vialard, S.-I.~Amari, A.~Trouv\'e, G.~Peyr\'e.
+\href{https://proceedings.mlr.press/v89/feydy19a.html}{Interpolating between
+optimal transport and MMD using Sinkhorn divergences.} AISTATS, 2019.
+\bibitem[Haldar et~al.(2023)]{haldar2023} S.~Haldar, V.~Mathur, D.~Yarats, L.~Pinto.
+\href{https://proceedings.mlr.press/v205/haldar23a.html}{Watch and match:
+supercharging imitation with regularized optimal transport.} CoRL, 2023.
+\bibitem[Montgomery and Levine(2016)]{montgomery2016} W.~Montgomery, S.~Levine.
+\href{https://arxiv.org/abs/1607.04614}{Guided policy search as approximate mirror
+descent.} NeurIPS, 2016.
+\bibitem[Williams et~al.(2017)]{williams2017} G.~Williams, P.~Drews, B.~Goldfain,
+J.~M.~Rehg, E.~A.~Theodorou. \href{https://arxiv.org/abs/1707.02342}{Information
+theoretic model predictive control: theory and applications to autonomous driving.}
+arXiv:1707.02342, 2017.
+\end{thebibliography}}
+\end{document}

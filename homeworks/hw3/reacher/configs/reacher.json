@@ -1,0 +1,7 @@
+{
+  "mppi": {"K": 512, "H": 32, "noise_sigma": 0.36, "ess_fraction": 0.015625, "first_passes": 8},
+  "trajopt": {"K": 512, "noise_sigma": 0.36, "noise_min": 0.0225, "ess_fraction": 0.015625,
+              "eps": 0.001, "patience": 5, "max_passes": 400},
+  "policy": {"hidden_dims": [256, 256], "lr": 0.0003, "final_scale": 0.01},
+  "gps": {"episode_len": 50, "n_starts": 64, "n_eval": 64, "rounds": 8, "updates": 5000, "batch_size": 256}
+}
