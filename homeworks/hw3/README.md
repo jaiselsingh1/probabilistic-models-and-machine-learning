@@ -2,7 +2,7 @@
 
 Question 1 is the abstract of *Search, then distill*, the project proposed in
 Homework 2, Question 3. Question 2 follows the methodological option. The
-setting, algorithm and evaluation each take one page, including the references.
+setting, algorithm and evaluation take three pages, including the references.
 
 - `hw3.tex` and `preamble.tex` are the LaTeX sources. The PDF is supplied separately.
 - `q2_gps.py` rebuilds both figures, the comparison table and the numerical values.
@@ -57,7 +57,35 @@ weight choice on the left and the third row of the table on the right.
 The script checks the selected weight, the two-state matching formula, and
 the measured and predicted loss slopes at the elbow limit. It reads the
 per-pass weight changes from `weights.npz` and the self-matching tests from
-`self_projection.json`. The Walker, Push-T and Blind Peg measurements come
+`self_projection.json`. For row 3 the state fit produces identical evaluation
+commands in rounds 2–4. For seed 31 each feedback comparison yields identical
+student commands in round 4, even though the planners in row 2 produced
+different commands in round 2. The script checks these claims separately.
+
+The 512-start comparison uses a separate follow-up. I continued action
+regression on the last round's labels with Adam and then L-BFGS until the
+training error reached a plateau. I then refitted each copy on the same
+64 planned paths with 64 state-matching proposals, refined dynamics
+derivatives and an extended line search. The settings are in
+`reacher/research/reacher_state_rot/clone_start/LINE_SEARCH.md`.
+The cost of 3.86 belongs to the incoming copies on these 512 starts.
+The table's 4.61 uses the original four-round budget on 64 other starts.
+
+The self-cost comparison uses the 64 training paths for each of three seeds.
+For every start the script compares the fitted path's cost to the planner
+path's cost against itself. It also rescores the saved paths before and after
+the refit with the Sinkhorn divergence, checking both marginals and the
+primal and dual values. Training used the transport cost D throughout the
+state fits. Training with the divergence is the proposed follow-up.
+
+For that future test, write the paired return gain as the divergence fit's
+return minus the comparator's. The lower endpoint of its two-sided 95%
+interval must exceed zero against D. Against the copy trained to a plateau,
+the proposed noninferiority margin is 5% of the planner's mean cost on the
+same fresh starts. This borrows the percentage from the earlier two-sided
+equivalence test of the copy against the planner and changes the comparison.
+
+The Walker, Push-T and Blind Peg measurements come
 from separate pilot experiments. The script computes their first recorded
 threshold crossing, joint success counts and trapezoidal areas, respectively.
 `original_files.sha256` lists the project files from which I extracted these

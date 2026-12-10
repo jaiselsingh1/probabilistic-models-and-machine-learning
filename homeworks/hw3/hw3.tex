@@ -29,7 +29,8 @@ A robot arm can reach the same point in several ways. If a planner has found
 one of them, how much of that particular motion should the robot learn to copy?
 The planner can try hundreds of motions in simulation, which is expensive to
 repeat each time the target moves. In guided policy search (GPS) a single neural
-network, the policy, learns from all these searches and can then act on its own.
+network, the policy, learns from many searches. Once trained, it can choose
+each command in one evaluation, saving the cost of a new search.
 
 I study two choices in this loop. First, when several plans do well, should
 the planner favor one that the current policy comes close to executing?
@@ -37,20 +38,24 @@ Second, should the policy copy the planner's motor commands or try to visit
 the same positions and velocities, possibly using different commands?
 I use optimal transport to match the two motions. Each point on the planned
 motion can be matched to points that the policy visits earlier or later.
-I use the cost of this matching both to guide the next search and to train
-the policy.
+I use the matching cost to train the policy. When I also use it to guide the
+search, plans closer to the policy get more prior probability. I then update
+those probabilities using each plan's task cost.
 
-I tested this on a simulated two-joint arm, charging for the distance
-from the target and the effort of moving at each step. Over three independent
-training runs the effect of guiding the search was inconclusive. What the
-policy copied mattered more. On the same demonstrations, copying commands
-nearly halved the average cost of reaching new targets, from $\rotCost$ to
-$\cloneCost$. To check the matching rule, I gave each policy a motion it
-could reproduce exactly, namely its own. Two of the three changed their
-commands. I derive why this can happen and propose a correction.
+I tested this on a simulated two-joint arm, charging for distance to the target
+and motor effort at every step. Across three training runs the effect of guiding
+the search was inconclusive. With identical demonstrations, copying commands
+cost $\cloneCost$ on average over 64 new starts, compared with $\rotCost$ for
+matching states and $\plannerCost$ for the planner. The state fit accepted no
+updates after round two, which limits what I can conclude about the loss.
+
+In a separate check, I took policies already trained to copy commands and
+trained them further to match states. In $\belowSelf$ of $\fitCount$ cases the
+matching rule gave the resulting motion a better score than an exact copy of
+the planned motion. I show why this can happen and propose a correction.
 
 \begin{center}
-\includegraphics[width=0.96\linewidth]{figures/q1_reach.pdf}
+\includegraphics[width=0.88\linewidth]{figures/q1_reach.pdf}
 \end{center}
 {\small Figure 1. One reach from the first evaluation start of the first training
 run. Left, the three fingertip paths from the same initial arm position.
@@ -58,7 +63,9 @@ The dots mark steps 10 and 20. Right, distance to the target at each step.
 The policy trained to match states ends slightly closer than the one trained
 to copy actions ($\rotEnd$ against $\cloneEnd$ cm), but takes longer to get
 close. Counting distance and motor effort over the whole reach
-gives costs $\rotExample$ and $\cloneExample$, respectively.}
+gives costs $\rotExample$ and $\cloneExample$, respectively. This start is not
+typical. Over all 64 starts and three runs the state-matching policies end
+$\rotFinal$ cm from the target on average and the copies $\cloneFinal$ cm.}
 
 \clearpage
 \textbf{Question 2: Project description (methodological)}
@@ -94,33 +101,38 @@ In Homework 2 I proposed changing the prior on plans, the proposal or the
 distribution of starts. On Walker I let the policy propose half the plans for
 model predictive path integral control (MPPI). The three runs reached a policy
 return of 800 in \walkerSavings{} fewer simulated controls than plain MPPI.
-On Push-T, one planner move followed by the old policy finished $\recovered$
-of 32 attempts that the old policy failed alone. Substituting just the first
-move of the fitted policy preserved $\retained$ of those $\recovered$ successes.
+On Push-T, I changed only the first move, then let the old policy continue.
+The planner rescued $\recovered$ of 32 failed attempts this way. The fitted
+policy's first move preserved only $\retained$ of those rescues.
 
 On Blind Peg the policy cannot see the hole location. I weighted complete
 plans using transport between state paths or Kullback--Leibler (KL) divergence.
-Normalized area under the
-insertion-success curve over three updates was $\pegOT\%$ and $\pegKL\%$,
-respectively (four holes, three seeds). In both cases I still trained the policy
-to copy the commands. This leaves open a different question. If I hold the
-plans fixed, what does the policy gain by matching the motion itself?
-Reacher lets me measure the effects on accuracy and effort separately.
+Normalized areas under the insertion-success curve over three updates were
+$\pegOT\%$ and $\pegKL\%$, respectively (four holes, three seeds). Both fits
+copied commands. Reacher lets me hold the plans fixed and measure how
+matching the motion instead affects accuracy and effort.
 
 \emph{What should couple the two?}
 In Homework 2 I proposed $p_\theta(V\mid x)=\prod_t\N(u_t;\pi_\theta(o_t),s^2I)$
-along the planner's path. With temperature $\lambda$ and prior exponent $\rho$,
+along the planner's path. With temperature $\lambda>0$ and prior exponent $\rho$,
 \[
  -\lambda\log p_\theta(V\mid x)^\rho
  =\frac{\rho\lambda}{2s^2}\sum_{t=0}^{T-1}\|u_t-\pi_\theta(o_t)\|^2+\mathrm{const}.
 \]
 This measures action error \emph{at the planner's states}. After one error the
-policy may never reach the next such state. I compare the paths that the
-planner and the policy each generate from the same start.
+policy may never reach the next such state. I instead compare the two paths
+generated from the same start. For a sampled set $\mathcal V=\{V_k\}$, let
+$D_k=D(X(V_k;x),Y_\theta(x))$ and $S_k=S(V_k;x)$. At each pass I use
+\[
+ p_\theta(k\mid x,\mathcal V)\propto e^{-\eta D_k/\lambda},\qquad
+ p(O=1\mid k,x,\mathcal V)=e^{-S_k/\lambda}.
+\]
+Here $O$ is a binary optimality observation. I infer which plans to favor
+by conditioning on $O=1$. With $\eta=0$ the prior is uniform over indices.
 
 \clearpage
 \textit{(b) Algorithm.}
-I solve for one complete plan per start and fit one policy to them all.
+I optimize one complete plan per start and fit one policy to them all.
 The same discrepancy enters both steps, with weight $\eta\geq0$ in the planner.
 
 \emph{Matching two paths.}
@@ -129,31 +141,30 @@ use $z=(q,0.02\dot q,c)$, where $c$ is the RMS norm of the first four coordinate
 on the initial training plans. Appending $c>0$ makes cosine cost sensitive to
 magnitude. Put $C_{ij}=1-z_i^\top z'_j/(\|z_i\|\|z'_j\|)$.
 With $\Pi=\{\Gamma\geq0:\Gamma\mathbf1=\Gamma^\top\mathbf1=\mathbf1/T\}$,
-the regularized optimal transport (ROT) matching term of \citet{haldar2023} is
+I use the regularized optimal transport (ROT) matching rule of \citet{haldar2023},
 \[
  \Gamma_\epsilon=\arg\min_{\Gamma\in\Pi}
- \left\{\langle C,\Gamma\rangle+\epsilon\sum_{ij}\Gamma_{ij}\log\Gamma_{ij}\right\},
+ \left\{\langle C,\Gamma\rangle+\epsilon\sum_{ij}\Gamma_{ij}\log(T^2\Gamma_{ij})\right\},
  \qquad D(X,Y)=\langle C,\Gamma_\epsilon\rangle.
 \]
-I use Sinkhorn scaling with $\epsilon=0.1$. Entropy determines the matching,
-and $D$ reads out its cost. Any $i$ can match any $j$. Reversing one list of
-states preserves $D$, whereas spending longer in one state gives it more mass.
+Let $F(X,Y)$ be the minimum in braces. I use Sinkhorn scaling with
+$\epsilon=0.1$. The loss $D$ reads out just the transport cost. Any $i$ can
+match any $j$, so reversing either path preserves $D$.
 
 \emph{Inference for one start.}
-I keep the sampling update of \citet{williams2017} and optimize the complete
-sequence from a fixed reset. In one pass the candidates are the current $U$
-and 511 independent Gaussian perturbations of $U$, clipped to the actuator
-bounds. Conditional on this set, put a uniform prior on its index $k$. With
-task cost $S_k=S(V_k;x)\geq0$, $D_k=D(X(V_k;x),Y_\theta(x))$, and binary
-optimality observation $O$, Bayes' rule gives
+I use the sampling update of \citet{williams2017} from a fixed reset. Each pass
+uses the current sequence $U$ and 511 independent Gaussian perturbations of
+$U$, clipped to the actuator bounds. Bayes' rule gives the posterior over these
+sampled plans,
 \[
- P(O=1\mid k,x)=e^{-(S_k+\eta D_k)/\lambda},\qquad
- \boxed{\quad w_k=P(k\mid O=1,x)=
- \frac{e^{-(S_k+\eta D_k)/\lambda}}{\sum_j e^{-(S_j+\eta D_j)/\lambda}}.\quad}
+ \boxed{\quad w_k=p(k\mid O=1,x,\mathcal V)=
+ \frac{p_\theta(k\mid x,\mathcal V)\,e^{-S_k/\lambda}}
+      {\sum_j p_\theta(j\mid x,\mathcal V)\,e^{-S_j/\lambda}}
+ =\frac{e^{-(S_k+\eta D_k)/\lambda}}{\sum_j e^{-(S_j+\eta D_j)/\lambda}}.\quad}
 \]
 Update $U\leftarrow\sum_k w_kV_k$. After five passes without a $0.1\%$ gain,
-restart at the best evaluated $U$ and halve the noise scale ($0.36$ down to
-$0.0225$). Each pass uses the same reset. I execute only the final retained plan.
+restart at the best $U$ and halve the noise scale ($0.36$ to $0.0225$).
+Execute only the best final plan.
 
 \emph{How strongly?}
 For fixed candidates and temperature $\lambda$, differentiating the weights gives
@@ -182,29 +193,33 @@ Take two equally likely states with mutual cost $d$. At equality Sinkhorn gives
  \begin{pmatrix}1&a\\a&1\end{pmatrix},\qquad
  a=e^{-d/\epsilon},\qquad D(X,X)=\frac{d}{1+e^{d/\epsilon}}.
 \]
-By symmetry $\nabla_2D(X,X)=\tfrac12\nabla_X[D(X,X)]$, which can be nonzero
-since the self-cost varies with $d$. One step on their own paths changed the
-commands of two of three policies.
+By symmetry $\nabla_2D(X,X)=\tfrac12\nabla_X[D(X,X)]$ can be nonzero since
+the self-cost varies with $d$. A step toward their own paths changed commands
+for $\selfMoved$ of 3 policies. I then refitted trained copies with finer derivatives
+and smaller trial steps. Mean training $D$ fell from $\distInShort$ to
+$\distOutShort$ (mean self-cost $\selfD$). On $\belowSelf$ of $\fitCount$ starts,
+$D(X,Y_{\rm fit})<D(X,X)$. Rescoring with the Sinkhorn divergence in (c)
+gave a rise from $\sinkBefore$ to $\sinkAfter$ on average, up in $\sinkRose$ of 3 runs.
 
 \clearpage
 \textit{(c) Evaluation.}
-I reuse 64 training starts per seed for four rounds, each with 64 full-batch Adam
-proposals and a line search. On four training starts per seed I chose $\eta=\etaSelected$
-to maximize the median percentage reduction in $D$, requiring $D$ to fall and
-$S$ to rise by at most 5\% in each run. In round 2, $D$ fell
-$\distanceReduction\%$ for $\taskChange\%$ more cost across all 192 starts.
+I use 64 starts per seed and 64 full-batch Adam proposals with line search
+per round. On four starts per seed, $\eta=\etaSelected$ gave the largest median
+percentage drop in $D$ subject to lower $D$ and at most 5\% higher $S$ in each
+run. In round 2 over all 192 starts, $D$ fell $\distanceReduction\%$ and $S$
+rose $\taskChange\%$ relative to $\eta=0$.
 
 \begin{center}
-\includegraphics[width=0.85\linewidth]{figures/q2_reacher.pdf}
+\includegraphics[width=0.70\linewidth]{figures/q2_reacher.pdf}
 \end{center}
 {\small Figure 2. Left, calibration against $\eta=0$ with a 5\% cost allowance (dotted).
 Right, the planner (dotted) and the two policies fitted to identical plans,
 each acting alone on 64 new starts.}
 
 \emph{Paired comparisons.}
-Each row pairs initializations and 64 new starts. Rows 1 and 2 match
-noise and simulation budgets. Row 3 reuses the $\eta=0$ plans. Copying needs
-less simulation. I form paired $t$ intervals from mean differences for seeds 31, 53 and 79.
+Each row uses 64 new starts and a paired $t$ interval across training seeds
+31, 53 and 79. Rows 1 and 2 match noise and simulation budgets. Row 3 uses
+identical $\eta=0$ plans and Adam budgets. Copying needs fewer simulations.
 \begin{center}
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
 \toprule
@@ -214,21 +229,25 @@ Round 4, $A$ vs.\ $B$ & $\bar R_A$ & $\bar R_B$ & Difference & Paired 95\% CI\\
 \bottomrule
 \end{tabular*}
 \end{center}
-Both feedback intervals include zero. At $\eta=1$ the policy closed $\gapClosed\%$
-of the gap from zero commands to the planner in rounds 3 and 4, below my
-50\% criterion. Neither arm in row 1 accepted a step in these rounds.
-In row 2 one finite difference crossed the elbow limit. Refining it changed
-the predicted slope from $\oldSlope$ to $\newSlope$, matching the measured slope.
+Both feedback intervals include zero. Seed 31 kept the round-1 policy in both
+comparisons. The state fits in rows 1 and 3 stalled after round 2. At $\eta=1$
+the policy closed $\gapClosed\%$ of the gap from zero commands to the planner
+(target 50\%). For seed 31's first rejected $\eta=0$ step in row 2, a finite
+difference crossed the elbow limit. Refining it corrected the predicted slope
+from $\oldSlope$ to the measured $\newSlope$. Whether this fixes the stall is open.
 
-Copying gained $\cloneSeeds$ points. On 512 new starts, refitting trained copies
-to match states saved $\tipSaving$ in distance but cost $\effortAdded$ in effort,
-a return change of $\warmChange$ (95\% CI $\warmCI$).
+In row 3 copying gained $\cloneSeeds$ points and gave lower mean $D$ on new
+starts ($\cloneHeldD$ vs.\ $\rotHeldD$). On 512 additional starts, copies trained
+to a plateau cost $\convergedCost$ against the planner's $\convergedPlanner$.
+Refitting those copies to match states saved $\tipSaving$ in distance but added
+$\effortAdded$ in effort, changing return by $\warmChange$ (95\% CI $\warmCI$).
 
 \emph{Next check.}
-With entropy included in the optimum $F$, the Sinkhorn divergence
-$F(X,Y)-\tfrac12 F(X,X)-\tfrac12 F(Y,Y)$ has zero gradient at equality
-\citep{feydy2019}. I will check this and require a positive lower 95\% bound
-on return gain over $D$ with identical plans.
+I will fit row 3's plans using the Sinkhorn divergence
+$F(X,Y)-\tfrac12F(X,X)-\tfrac12F(Y,Y)$, whose gradient vanishes at equality
+\citep{feydy2019}. On fresh starts I will require lower 95\% bounds on paired
+return gains above zero against $D$ and above $-5\%$ of mean planner cost
+against copies trained to a plateau.
 
 \textbf{References}
 {\footnotesize

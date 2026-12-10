@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 import numpy as np
-from reacher.src.gps.rot import ENTROPY, rot_rewards, state_features, transport_plan
+from reacher.src.gps.rot import ENTROPY, _directions, rot_rewards, state_features, transport_plan
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "results"
@@ -40,12 +40,52 @@ def native(x, u):
     return np.stack([-(distance + effort), distance, effort], axis=1)
 
 
-def cost(x, y, scale):
-    def features(path):
-        z = np.concatenate([path[:, 1:, 1:3], 0.02 * path[:, 1:, 5:7]], axis=-1)
-        return state_features(z, scale)
+def features(path, scale):
+    """Use the same post-control angles and scaled velocities for D and F."""
+    z = np.concatenate([path[:, 1:, 1:3], 0.02 * path[:, 1:, 5:7]], axis=-1)
+    return state_features(z, scale)
 
-    return -rot_rewards(features(x), features(y)).sum(axis=1)
+
+def cost(x, y, scale):
+    return -rot_rewards(features(x, scale), features(y, scale)).sum(axis=1)
+
+
+def entropic(x, y, scale):
+    """Per-path optimum F of <C, G> + ENTROPY * KL(G | uniform product), solved tightly."""
+
+    def softmin(values, axis):
+        low = values.min(axis=axis, keepdims=True)
+        mass = np.exp(-(values - low) / ENTROPY).mean(axis=axis, keepdims=True)
+        return (low - ENTROPY * np.log(mass)).squeeze(axis)
+
+    left = _directions(features(x, scale))
+    right = _directions(features(y, scale))
+    c = np.clip(1 - left @ right.swapaxes(-1, -2), 0, 2)
+    batch, n, m = c.shape
+    f = np.zeros((batch, n))
+    g = np.zeros((batch, m))
+    for _ in range(10_000):
+        f_new = softmin(c - g[:, None, :], 2)
+        g_new = softmin(c - f_new[:, :, None], 1)
+        change = max(np.abs(f_new - f).max(), np.abs(g_new - g).max())
+        f, g = f_new, g_new
+        if change < 1e-13:
+            break
+    else:
+        raise RuntimeError("Sinkhorn potentials did not converge")
+    # Check both uniform marginals and the primal cost against the dual value.
+    log_ratio = (f[:, :, None] + g[:, None, :] - c) / ENTROPY
+    plan = np.exp(log_ratio) / (n * m)
+    np.testing.assert_allclose(plan.sum(axis=2), 1 / n, rtol=1e-10)
+    np.testing.assert_allclose(plan.sum(axis=1), 1 / m, rtol=1e-10)
+    primal = (plan * (c + ENTROPY * log_ratio)).sum(axis=(1, 2))
+    dual = f.mean(axis=1) + g.mean(axis=1)
+    np.testing.assert_allclose(primal, dual, rtol=0, atol=1e-11)
+    return dual
+
+
+def sinkhorn_divergence(x, y, scale):
+    return entropic(x, y, scale) - entropic(x, x, scale) / 2 - entropic(y, y, scale) / 2
 
 
 def interval(differences):
@@ -164,6 +204,7 @@ def teacher_checks(seeds, refs):
         for z in seeds
     )
     print("Accepted steps, both arms, rounds 3 and 4:", accepted)
+    assert accepted == 0
     np.testing.assert_allclose(ratios[0], ratios[1])
     task_costs, state_costs = [], []
     for z in seeds:
@@ -251,12 +292,25 @@ def projection_checks(seeds, refs):
     for z in seeds:
         for key in ("fine0_x", "fine64_x"):
             np.testing.assert_array_equal(z[key][:, 0], refs["fine_teacher_x"][:, 0])
-    training = np.array(
-        [
-            [cost(x, z["demonstrations"], float(z["scale"])).mean() for x in z["fine_training"]]
-            for z in seeds
-        ]
-    )
+    # Rescore both saved checkpoints on each corresponding training start.
+    training, self_cost, divergence = [], [], []
+    for z in seeds:
+        scale = float(z["scale"])
+        planner = z["demonstrations"]
+        fits = z["fine_training"]
+        for path in fits:
+            np.testing.assert_array_equal(path[:, 0], planner[:, 0])
+        self_cost.append(cost(planner, planner, scale))
+        training.append([cost(path, planner, scale) for path in fits])
+        divergence.append([sinkhorn_divergence(planner, path, scale) for path in fits])
+    self_cost = np.array(self_cost)
+    training = np.array(training)
+    divergence = np.array(divergence)
+    assert np.all(divergence >= -1e-10)
+    below = np.count_nonzero(training[:, 1] < self_cost)
+    own = self_cost.mean()
+    training = training.mean(axis=2)
+    divergence = divergence.mean(axis=2)
     before = np.array([summary(z, "fine0") for z in seeds])
     after = np.array([summary(z, "fine64") for z in seeds])
     print("Training distance before/after", training.mean(0))
@@ -281,7 +335,51 @@ def projection_checks(seeds, refs):
         assert err < 1e-6 and row["min_internal_margin_rad"] > 0
 
     diff, lo, hi = interval((after - before)[:, 0])
+    # Compare deployed student commands. The two planners can still differ.
+    for z in seeds:
+        for r in (3, 4):
+            np.testing.assert_array_equal(z["rot2_u"], z[f"rot{r}_u"])
+    np.testing.assert_array_equal(seeds[0]["rot1_u"], seeds[0]["rot4_u"])
+    assert not np.array_equal(*seeds[0]["teacher2_u"])
+    for a, b in (("fixed_feedback4", "fixed_task4"), ("tuned_feedback", "tuned_task")):
+        np.testing.assert_array_equal(seeds[0][a + "_u"], seeds[0][b + "_u"])
+    plans = refs["matched_teacher_x"]
+
+    def last_cm(x):
+        return 100 * np.linalg.norm(fingertip(x[:, -1]) - x[:, -1, 3:5], axis=-1).mean()
+
+    held_out = {
+        key: (
+            np.mean([cost(plans, z[key + "_x"], float(z["scale"])).mean() for z in seeds]),
+            np.mean([last_cm(z[key + "_x"]) for z in seeds]),
+        )
+        for key in ("clone4", "rot4")
+    }
+    print("Sinkhorn divergence before/after, by seed", divergence, "mean", divergence.mean(0))
+    print("Fitted paths below the planner's own cost:", below, "of", self_cost.size)
+    print(
+        "Converged copies and planner on 512 starts",
+        before[:, 0].mean(),
+        summary(refs, "fine_teacher")[0],
+    )
+    print("Held-out D to the planner's paths and final distance (cm)", held_out)
+    print("Planner paths matched with themselves on training starts", own)
     return {
+        "plannerCost": f"{-summary(refs, 'matched_teacher')[0]:.2f}",
+        "cloneHeldD": f"{held_out['clone4'][0]:.3f}",
+        "rotHeldD": f"{held_out['rot4'][0]:.3f}",
+        "cloneFinal": f"{held_out['clone4'][1]:.1f}",
+        "rotFinal": f"{held_out['rot4'][1]:.1f}",
+        "selfD": f"{own:.4f}",
+        "sinkBefore": f"{divergence[:, 0].mean():.5f}",
+        "sinkAfter": f"{divergence[:, 1].mean():.5f}",
+        "sinkRose": str(np.count_nonzero(divergence[:, 1] > divergence[:, 0])),
+        "belowSelf": str(below),
+        "fitCount": str(self_cost.size),
+        "convergedCost": f"{-before[:, 0].mean():.2f}",
+        "convergedPlanner": f"{-summary(refs, 'fine_teacher')[0]:.2f}",
+        "distInShort": f"{training[:, 0].mean():.4f}",
+        "distOutShort": f"{training[:, 1].mean():.4f}",
         "selfMoved": str(sum(row["action_rms_change"] > 0 for row in exact)),
         "distIn": f"{training[:, 0].mean():.5f}",
         "distOut": f"{training[:, 1].mean():.5f}",
@@ -356,7 +454,7 @@ def plot(seeds, refs, calibration):
             "savefig.bbox": "tight",
         }
     )
-    fig, (left, right) = plt.subplots(1, 2, figsize=(6.6, 2.46), layout="constrained")
+    fig, (left, right) = plt.subplots(1, 2, figsize=(5.4, 1.95), layout="constrained")
     blue, rust, black = "#166a9b", "#bc4c19", "#222222"
     weights, reduction, changes = calibration
     ticks = np.arange(len(weights))
