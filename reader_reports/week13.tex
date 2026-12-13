@@ -1,0 +1,69 @@
+\documentclass[12pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage[parfill]{parskip}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2ex plus 0.2ex minus 0.2ex}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\begin{flushleft}
+\textbf{Week 13: The Theory of Graphical Models} \\
+Jaisel Singh (js6897) \\
+December 14, 2026
+\end{flushleft}
+
+\vspace{0.1in}
+
+In Homework~2, I fit the matrix factorization model with mean-field
+variational inference and never asked whether exact inference was truly out
+of reach or just inconvenient. Jordan's Chapter~3 gave me a way to check. The
+cost of his elimination algorithm is exponential in the size of the largest
+elimination clique, and I can find that size from the graph alone. I remove
+the nodes one at a time and connect the remaining neighbors of each node as
+it goes, without touching a single probability.
+
+So I tried it on the homework's graph. Each observed rating has two parents,
+a user factor and an item factor, so moralization links that user to that
+item. The factors are independent in the prior. It's the observed rating
+that couples them, the same explaining-away pattern as the aliens and the
+unset watch in Chapter~2. With 80 users, 60 items, and 1874 observed ratings,
+eliminating the first user already ties the 21 items that user rated into one
+clique. Every ordering I tried (users first, items first, greedy minimum
+degree, greedy minimum fill) ended with a largest clique of 60 variables. A
+lower bound on the treewidth, computed by contracting edges, says no ordering
+can get below 41. Even if each factor were a single binary variable, that
+would mean a table with $2^{41}$ entries, about two trillion.
+
+I didn't expect this from a graph that looks so simple up close, since every
+edge joins one user to one item. Jordan's star graph has treewidth one and
+his chain needs only a forward and a backward pass, but my graph is nowhere
+near a tree, so the sum-product algorithm of Chapter~4 has nothing to work
+with. This also changed how I see Week~12. The mean-field family I used
+drops exactly the edges that moralization adds. And the coordinate updates
+were cheap for a graphical reason: given the item factors, every path
+between two users is blocked, so each user's update involves only the items
+that user rated.
+
+I'd like to know how sparse the ratings would have to be before exact
+inference becomes realistic. If each user rated only two or three items,
+would the largest clique stay small, or does a random bipartite graph tangle
+up almost immediately?
+
+\vspace{0.05in}
+{\footnotesize
+\textit{Reading.} Jordan (2003),
+\emph{An Introduction to Probabilistic Graphical Models}, Chapters~2--4.
+\par}
+
+\end{document}
+
+%%% Local Variables:
+%%% mode: latex
+%%% TeX-master: t
+%%% End:
